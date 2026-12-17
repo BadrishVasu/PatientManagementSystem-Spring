@@ -1,0 +1,26 @@
+server:
+  port: 4003
+
+spring:
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            # REST-CLIENT -> http://localhost:4003/api/patients/**
+            # API-GATEWAY -> http://pms-patient-service:4000/patients/**
+            - id: patient-service-route
+              uri: http://pms-patient-service:4000
+              predicates:
+                - Path=/api/patients/**
+              filters:
+                - StripPrefix=1
+
+            # REST-CLIENT -> http://localhost:4003/api-docs/patients
+            # API-GATEWAY -> http://pms-patient-service:4000/v3/api-docs
+            - id: patient-service-api-docs
+              uri: http://pms-patient-service:4000
+              predicates:
+                - Path=/api-docs/patients
+              filters:
+                - RewritePath=/api-docs/patients,/v3/api-docs

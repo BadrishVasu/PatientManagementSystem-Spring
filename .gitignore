@@ -1,1 +1,4 @@
 .idea
+.run
+.env*
+!.env.example

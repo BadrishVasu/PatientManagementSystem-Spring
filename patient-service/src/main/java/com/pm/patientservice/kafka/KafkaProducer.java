@@ -31,7 +31,7 @@ public class KafkaProducer {
             kafkaTemplate.send("patient", patientEvent.toByteArray());
         }
         catch(Exception e) {
-            log.error("Error sending PatientCreated event - PatientEvent and Error details - {}\n{}", patientEvent, e.getMessage());
+            log.error("Error sending PatientCreated event - PatientEvent and Error details - {}\n{}", patientEvent, e);
         }
     }
 }

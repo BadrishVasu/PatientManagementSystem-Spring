@@ -1,0 +1,89 @@
+services:
+  pms-patient-service-db:
+    image: postgres:latest
+    container_name: pms-patient-service-db
+    environment:
+      POSTGRES_DB: ${PATIENT_DB_NAME:?PATIENT_DB_NAME is required}
+      POSTGRES_PASSWORD: ${PATIENT_DB_PASSWORD:?PATIENT_DB_PASSWORD is required}
+      POSTGRES_USER: ${PATIENT_DB_USER:?PATIENT_DB_USER is required}
+    ports:
+      - "${HOST_IP:-localhost}:${PATIENT_DB_HOST_PORT:-5000}:5432"
+    volumes:
+      - "${PATIENT_DB_DATA_PATH:?PATIENT_DB_DATA_PATH is required}:/var/lib/postgresql"
+    networks:
+      - pms
+
+  pms-kafka:
+    image: apache/kafka:4.3.2
+    container_name: pms-kafka
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://pms-kafka:29092,EXTERNAL://${HOST_IP:-localhost}:${KAFKA_HOST_PORT:-9092}
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@pms-kafka:9093
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_NODE_ID: 1
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+    ports:
+      - "${HOST_IP:-localhost}:${KAFKA_HOST_PORT:-9092}:9092"
+    networks:
+      - pms
+
+  pms-patient-service:
+    build:
+      context: ./patient-service
+    image: pms-patient-service:latest
+    container_name: pms-patient-service
+    environment:
+      SPRING_DATASOURCE_PASSWORD: ${PATIENT_DB_PASSWORD:?PATIENT_DB_PASSWORD is required}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://pms-patient-service-db:5432/${PATIENT_DB_NAME:?PATIENT_DB_NAME is required}
+      SPRING_DATASOURCE_USERNAME: ${PATIENT_DB_USER:?PATIENT_DB_USER is required}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO:-validate}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: static://pms-kafka:29092
+      SPRING_SQL_INIT_MODE: ${SPRING_SQL_INIT_MODE:-never}
+    depends_on:
+      - pms-patient-service-db
+      - pms-kafka
+    networks:
+      - pms
+
+  pms-billing-service:
+    build:
+      context: ./billing-service
+    image: pms-billing-service:latest
+    container_name: pms-billing-service
+    networks:
+      - pms
+
+  pms-notification-service:
+    build:
+      context: ./notification-service
+    image: pms-notification-service:latest
+    container_name: pms-notification-service
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: static://pms-kafka:29092
+    depends_on:
+      - pms-kafka
+    networks:
+      - pms
+
+  pms-api-gateway:
+    build:
+      context: ./api-gateway
+    image: pms-api-gateway:latest
+    container_name: pms-api-gateway
+    ports:
+      - "${HOST_IP:-localhost}:${API_GATEWAY_PORT:-4003}:4003"
+    networks:
+      - pms
+
+networks:
+  pms:
+    name: pms
+    driver: bridge
