@@ -1,39 +1,50 @@
 # Spring Patient Management System
 
-A microservices-based patient management system built with Spring Boot, gRPC, Protocol Buffers, and Apache Kafka.
+A microservices-based patient management system built with Spring Boot, Spring Cloud Gateway, gRPC, Protocol Buffers, PostgreSQL, and Apache Kafka.
 
 ## Features
 
+- **API Gateway (`api-gateway`):** Reactive Spring Cloud Gateway routing external HTTP traffic (`/api/patients/**` and `/api-docs/patients`) to `patient-service`.
 - **Patient CRUD REST API (`patient-service`):** Create, retrieve, update, and delete patient records (`UUID` ID, name, unique email, address, date of birth, and registration date) with Jakarta Bean Validation and centralized exception handling (`@ControllerAdvice`).
 - **Synchronous Billing Provisioning via gRPC (`billing-service`):** When a patient is created, `patient-service` invokes `BillingService.createBillingAccount` over gRPC (`billing_service.proto`) to provision a billing account (`accountId` and `ACTIVE` status).
 - **Asynchronous Event Streaming via Kafka (`notification-service`):** On patient creation, `patient-service` serializes a `PatientEvent` (`PATIENT_CREATED`) with Protocol Buffers and publishes it to the `patient` Kafka topic, where `notification-service` consumes and parses events under consumer group `patient-events`.
 - **OpenAPI Docs & Actuator:** `patient-service` includes `springdoc-openapi-starter-webmvc-ui` for API documentation (`/v3/api-docs` / Swagger UI) and `spring-boot-starter-actuator`.
-- **Zero-Setup H2 Database (PostgreSQL Ready):** Configured out of the box with an H2 in-memory database, H2 console, and startup seed data (`data.sql` with 15 sample patients), while including the PostgreSQL JDBC driver for external database overrides.
+- **Dockerized PostgreSQL + KRaft Kafka Stack:** Orchestrated via `pms-compose.yaml` with `.env` configuration, with commented H2/`localhost` properties preserved for running services directly on the host.
 
 ## Architecture Overview
 
 ```text
-REST Client ──(HTTP :4000)──▶ patient-service ──(gRPC :9001)──▶ billing-service
-                                     │
-                           (Kafka :9092, topic: patient)
-                                     ▼
-                           notification-service
+REST Client ──▶ api-gateway (:4003) ──(HTTP :4000)──▶ patient-service ──(gRPC :9001)──▶ billing-service (:4001 / :9001)
+                                                             │  ▲
+                                                             │  └──(JDBC :5432)──▶ PostgreSQL (pms-patient-service-db)
+                                                             │
+                                               (Kafka :29092, topic: patient)
+                                                             ▼
+                                                   notification-service (:4002)
 ```
 
 ## Tech Stack
 
 - **Language & Build:** Java 25, Maven (Maven Wrapper `mvnw` / `mvnw.cmd` included per service)
-- **Frameworks:** Spring Boot (`4.1.0` in `patient-service`; `4.1.1` in `billing-service` and `notification-service`), Spring Web MVC, Spring Data JPA, Jakarta Bean Validation, Spring Boot Actuator
+- **Frameworks:** Spring Boot (`4.1.0` in `patient-service`; `4.1.1` in `billing-service` and `notification-service`; `4.1.2` in `api-gateway`), Spring Cloud Gateway Server WebFlux (`2025.1.4`), Spring Web MVC, Spring Data JPA, Jakarta Bean Validation, Spring Boot Actuator
 - **RPC & Serialization:** Spring gRPC (`spring-boot-starter-grpc-client` / `spring-boot-starter-grpc-server`), Protocol Buffers (`protobuf-maven-plugin`)
-- **Messaging:** Spring for Apache Kafka (`spring-boot-starter-kafka`)
-- **Databases:** H2 in-memory database (default), PostgreSQL driver (`org.postgresql:postgresql`)
+- **Messaging:** Spring for Apache Kafka (`spring-boot-starter-kafka`), Apache Kafka `4.3.2` (KRaft mode)
+- **Databases:** PostgreSQL (`postgres:latest` via Docker Compose), H2 in-memory database (optional host development)
 - **API Docs & Utilities:** Springdoc OpenAPI UI (`2.8.5`), Lombok, SLF4J (`2.0.18`)
-- **Containers:** Multi-stage Dockerfiles (`maven:3.9.16-eclipse-temurin-25` + `eclipse-temurin:25-jdk`) for `patient-service` and `billing-service`
+- **Containers:** Multi-stage Dockerfiles (`maven:3.9.16-eclipse-temurin-25` + `eclipse-temurin:25-jdk`) for all four services, orchestrated by `pms-compose.yaml`
 
 ## Project Structure
 
 ```text
 Spring-PatientManagement/
+├── api-gateway/
+│   ├── src/main/
+│   │   ├── java/com/pm/apigateway/
+│   │   │   └── ApiGatewayApplication.java
+│   │   └── resources/application.yml                 # Gateway routes (/api/patients/**, /api-docs/patients) & port (4003)
+│   ├── Dockerfile                                    # Multi-stage container build
+│   ├── mvnw / mvnw.cmd                               # Maven Wrapper
+│   └── pom.xml
 ├── billing-service/
 │   ├── src/main/
 │   │   ├── java/com/pm/billingservice/
@@ -41,7 +52,7 @@ Spring-PatientManagement/
 │   │   │   └── BillingServiceApplication.java
 │   │   ├── proto/billing_service.proto               # BillingService gRPC contract
 │   │   └── resources/application.properties          # HTTP (4001) & gRPC (9001) config
-│   ├── Dockerfile                                    # Container build (ports 4001, 9001)
+│   ├── Dockerfile                                    # Multi-stage container build (ports 4001, 9001)
 │   ├── mvnw / mvnw.cmd                               # Maven Wrapper
 │   └── pom.xml
 ├── notification-service/
@@ -50,8 +61,9 @@ Spring-PatientManagement/
 │   │   │   ├── kafka/KafkaConsumer.java              # Kafka listener (topic: patient)
 │   │   │   └── NotificationServiceApplication.java
 │   │   ├── proto/patient_event.proto                 # PatientEvent Protobuf schema
-│   │   └── resources/application.properties          # Kafka consumer config
-│   ├── mvnw / mvnw.cmd
+│   │   └── resources/application.properties          # Kafka consumer & HTTP (4002) config
+│   ├── Dockerfile                                    # Multi-stage container build (port 4002)
+│   ├── mvnw / mvnw.cmd                               # Maven Wrapper
 │   └── pom.xml
 ├── patient-service/
 │   ├── src/main/
@@ -70,52 +82,76 @@ Spring-PatientManagement/
 │   │   │   ├── billing_service.proto
 │   │   │   └── patient_event.proto
 │   │   └── resources/
-│   │       ├── application.properties                # H2, gRPC target, Kafka & port (4000) config
+│   │       ├── application.properties                # Docker/PostgreSQL defaults (commented H2/localhost for host dev)
 │   │       └── data.sql                              # Patient table DDL & 15 seed records
-│   ├── Dockerfile                                    # Container build (port 4000)
-│   ├── mvnw / mvnw.cmd
+│   ├── Dockerfile                                    # Multi-stage container build (port 4000)
+│   ├── mvnw / mvnw.cmd                               # Maven Wrapper
 │   └── pom.xml
 ├── requests/
 │   ├── api-requests/patient-service/
 │   │   └── get-patients.http                         # Sample REST request
 │   └── grpc-requests/billing-service/
 │       └── create-billing-account.http               # Sample gRPC request
+├── .env.example                                      # Environment variable template for Docker Compose
+├── .gitignore
+├── pms-compose.yaml                                  # Full stack Compose file (DB, Kafka, 4 services)
 └── README.md
 ```
 
 ## Getting Started
 
-### Prerequisites
+### Option A: Run the Full Stack with Docker Compose (Recommended)
 
-- **Java 25** (JDK 25)
-- **Apache Kafka** broker reachable on `localhost:9092` (required for `POST /patients` event publishing and `notification-service` consumption)
-- **Maven** *(optional — each service includes `./mvnw` / `mvnw.cmd`)*
-- **Docker** *(optional, for running Kafka or building the `patient-service` and `billing-service` images)*
+#### Prerequisites
+- **Docker** and **Docker Compose**
 
-### 1. Clone the Repository
+#### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/BadrishVasu/PatientManagementSystem-Spring.git
 cd PatientManagementSystem-Spring
 ```
 
-### 2. Ensure Kafka Is Running
+#### 2. Create `.env` from `.env.example`
 
-`patient-service` and `notification-service` are configured on `main` to connect to a Kafka broker on port `9092`. Make sure a Kafka broker is running on `localhost:9092` before creating patients.
+Copy `.env.example` to `.env` (`.env` is gitignored via `.gitignore`):
 
-### 3. Database Configuration (`patient-service`)
-
-By default on `main`, `patient-service/src/main/resources/application.properties` uses an **H2 in-memory database** (`jdbc:h2:mem:testdb`, username `admin`, password `password`) with `spring.sql.init.mode=always`, which runs `data.sql` on startup and seeds 15 sample patients.
-
-To run against **PostgreSQL** instead, override the Spring datasource properties via environment variables (or `application.properties`):
-
-```bash
-SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/db
-SPRING_DATASOURCE_USERNAME=admin_user
-SPRING_DATASOURCE_PASSWORD=password
+```powershell
+Copy-Item .env.example .env
 ```
 
-### 4. Run the Services
+Update the values in `.env` for your local machine:
+- `PATIENT_DB_NAME`, `PATIENT_DB_USER`, `PATIENT_DB_PASSWORD`: PostgreSQL credentials shared by `pms-patient-service-db` and `pms-patient-service`.
+- `PATIENT_DB_DATA_PATH`: Local host directory for PostgreSQL data persistence.
+- `HOST_IP`: Use a numeric IP such as `127.0.0.1` (required by Docker `ports:` bindings).
+- `PATIENT_DB_HOST_PORT`, `KAFKA_HOST_PORT`, `API_GATEWAY_PORT`: Host-mapped ports.
+- `SPRING_JPA_HIBERNATE_DDL_AUTO` / `SPRING_SQL_INIT_MODE`: Set `update` / `always` for local seeding, or `validate` / `never` when schema and data are already initialized.
+
+#### 3. Start All Services
+
+```bash
+docker compose -f pms-compose.yaml up --build
+```
+
+Once running, send API requests through the gateway on `http://localhost:<API_GATEWAY_PORT>/api/patients` (OpenAPI JSON at `http://localhost:<API_GATEWAY_PORT>/api-docs/patients`).
+
+---
+
+### Option B: Run Services Directly on the Host
+
+#### Prerequisites
+- **Java 25** (JDK 25)
+- **Apache Kafka** broker reachable on `localhost:9092` (required for `POST /patients` event publishing and `notification-service` consumption)
+- **Maven** *(optional — each service includes `./mvnw` / `mvnw.cmd`)*
+
+#### 1. Enable Host Development Properties
+
+The default `application.properties` and `application.yml` files target Docker container hostnames (`pms-kafka`, `pms-billing-service`, `pms-patient-service`). Before running outside Docker:
+- **`patient-service/src/main/resources/application.properties`:** Uncomment the H2 database and `static://localhost:9092` Kafka block, and switch `spring.grpc.client.channel.billing_service.target` to `static://localhost:9001` (or pass `SPRING_DATASOURCE_*` env vars to point at PostgreSQL).
+- **`notification-service/src/main/resources/application.properties`:** Uncomment `spring.kafka.bootstrap-servers=static://localhost:9092`.
+- **`api-gateway/src/main/resources/application.yml`:** Point both route `uri` entries to `http://localhost:4000` if running the gateway on the host.
+
+#### 2. Run the Services
 
 Start `billing-service` first so the gRPC server on port `9001` is available when creating patients.
 
@@ -126,12 +162,16 @@ Start `billing-service` first so the gRPC server on port `9001` is available whe
 cd billing-service
 ./mvnw spring-boot:run
 
-# Terminal 2 — notification-service (HTTP :8080, Kafka consumer)
+# Terminal 2 — notification-service (HTTP :4002, Kafka consumer)
 cd notification-service
 ./mvnw spring-boot:run
 
 # Terminal 3 — patient-service (HTTP :4000)
 cd patient-service
+./mvnw spring-boot:run
+
+# Terminal 4 — api-gateway (HTTP :4003)
+cd api-gateway
 ./mvnw spring-boot:run
 ```
 
@@ -142,47 +182,59 @@ cd patient-service
 cd billing-service
 .\mvnw.cmd spring-boot:run
 
-# Terminal 2 — notification-service (HTTP :8080, Kafka consumer)
+# Terminal 2 — notification-service (HTTP :4002, Kafka consumer)
 cd notification-service
 .\mvnw.cmd spring-boot:run
 
 # Terminal 3 — patient-service (HTTP :4000)
 cd patient-service
 .\mvnw.cmd spring-boot:run
+
+# Terminal 4 — api-gateway (HTTP :4003)
+cd api-gateway
+.\mvnw.cmd spring-boot:run
 ```
 
 ### Service Ports & Protocols
 
-| Service | HTTP Port | gRPC Port | Role |
+| Service | Container Port(s) | Host Port (Compose) | Role |
 | :--- | :--- | :--- | :--- |
-| `patient-service` | `4000` | — | Patient REST API, JPA/H2 persistence, gRPC client, Kafka producer |
-| `billing-service` | `4001` | `9001` | gRPC server (`BillingService`) |
-| `notification-service` | `8080` *(default)* | — | Kafka consumer (`patient` topic, group `patient-events`) |
+| `api-gateway` | `4003` (HTTP) | `${API_GATEWAY_PORT}` | API Gateway (`/api/patients/**`, `/api-docs/patients`) |
+| `patient-service` | `4000` (HTTP) | Internal only | Patient REST API, JPA/PostgreSQL (or H2), gRPC client, Kafka producer |
+| `billing-service` | `4001` (HTTP), `9001` (gRPC) | Internal only | gRPC server (`BillingService`) |
+| `notification-service` | `4002` (HTTP) | Internal only | Kafka consumer (`patient` topic, group `patient-events`) |
+| `pms-patient-service-db` | `5432` | `${PATIENT_DB_HOST_PORT}` | PostgreSQL database for `patient-service` |
+| `pms-kafka` | `29092` (internal), `9092` (external), `9093` (controller) | `${KAFKA_HOST_PORT}` | Single-node Apache Kafka KRaft broker |
 
 ### Useful Maven Commands
 
-Run inside any service directory (`patient-service`, `billing-service`, or `notification-service`):
+Run inside any service directory (`api-gateway`, `patient-service`, `billing-service`, or `notification-service`):
 
 | Command (Linux/macOS) | Command (Windows) | Description |
 | :--- | :--- | :--- |
-| `./mvnw spring-boot:run` | `.\mvnw.cmd spring-boot:run` | Compile Protobufs and start the service |
+| `./mvnw spring-boot:run` | `.\mvnw.cmd spring-boot:run` | Compile Protobufs (where configured) and start the service |
 | `./mvnw test` | `.\mvnw.cmd test` | Run unit/context tests |
 | `./mvnw clean package` | `.\mvnw.cmd clean package` | Build executable Spring Boot JAR |
 
-### Docker Builds (Optional)
-
-Dockerfiles are included for `patient-service` and `billing-service`:
+### Docker Builds (Individual Images)
 
 ```bash
+docker build -t pms-api-gateway ./api-gateway
 docker build -t pms-billing-service ./billing-service
+docker build -t pms-notification-service ./notification-service
 docker build -t pms-patient-service ./patient-service
 ```
 
 ## API, gRPC & Kafka Events
 
+### Gateway Routes (`api-gateway`)
+
+- **`/api/patients/**`** → strips `/api` and forwards to `patient-service` (`/patients/**`)
+- **`/api-docs/patients`** → rewrites to `/v3/api-docs` on `patient-service`
+
 ### REST Endpoints (`patient-service` — `/patients`)
 
-OpenAPI JSON is served at **`http://localhost:4000/v3/api-docs`** (and Swagger UI at **`http://localhost:4000/swagger-ui/index.html`**).
+OpenAPI JSON is served at **`http://localhost:4000/v3/api-docs`** (or **`http://localhost:<API_GATEWAY_PORT>/api-docs/patients`** via the gateway).
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
